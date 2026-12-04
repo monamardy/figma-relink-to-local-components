@@ -1,0 +1,165 @@
+<style>
+  :root {
+    --bg: var(--figma-color-bg, #fff);
+    --bg2: var(--figma-color-bg-secondary, #f5f5f5);
+    --text: var(--figma-color-text, #1e1e1e);
+    --muted: var(--figma-color-text-secondary, #6b6b6b);
+    --border: var(--figma-color-border, #e6e6e6);
+    --brand: var(--figma-color-bg-brand, #0d99ff);
+    --onbrand: var(--figma-color-text-onbrand, #fff);
+    --ok: var(--figma-color-text-success, #14ae5c);
+    --warn: var(--figma-color-text-warning, #b86200);
+    --err: var(--figma-color-text-danger, #e03e1a);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 12px/1.45 Inter, system-ui, sans-serif; color: var(--text); background: var(--bg); }
+  .wrap { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { font-size: 13px; margin: 0; font-weight: 600; }
+  .sub { color: var(--muted); margin-top: 2px; }
+  .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .label { font-weight: 600; margin-bottom: 6px; }
+  .radio { display: flex; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer; }
+  .pages { max-height: 120px; overflow: auto; margin: 4px 0 0 20px; display: none; }
+  .pages.on { display: block; }
+  .pages label { display: flex; gap: 6px; padding: 2px 0; cursor: pointer; }
+  .row { display: flex; gap: 8px; }
+  button { flex: 1; height: 32px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+  button.primary { background: var(--brand); color: var(--onbrand); border-color: transparent; }
+  button:disabled { opacity: .4; cursor: default; }
+  .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .stat { background: var(--bg2); border-radius: 6px; padding: 8px; }
+  .stat b { font-size: 16px; display: block; }
+  .ok b { color: var(--ok); } .warn b { color: var(--warn); } .err b { color: var(--err); }
+  .section-title { font-weight: 600; margin: 10px 0 4px; display: flex; justify-content: space-between; }
+  .item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 4px; }
+  .item:hover { background: var(--bg2); }
+  .item .k { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .item .n { color: var(--muted); }
+  .item a { color: var(--brand); cursor: pointer; text-decoration: none; white-space: nowrap; }
+  .msg { padding: 8px 10px; border-radius: 6px; background: var(--bg2); }
+  .msg.err { color: var(--err); }
+  .hidden { display: none; }
+  .hint { color: var(--muted); font-size: 11px; }
+</style>
+
+<div class="wrap">
+  <div>
+    <h1>Relink to Local Components</h1>
+    <div class="sub">Instances from a library, another file, or a deleted component → same-named local component</div>
+  </div>
+
+  <div class="card">
+    <div class="label">Scope</div>
+    <label class="radio"><input type="radio" name="scope" value="selection" checked> Selection <span class="hint" id="selCount"></span></label>
+    <label class="radio"><input type="radio" name="scope" value="page"> Current page</label>
+    <label class="radio"><input type="radio" name="scope" value="pages"> Choose pages…</label>
+    <div class="pages" id="pages"></div>
+  </div>
+
+  <div class="row">
+    <button id="scanBtn">1 · Scan</button>
+    <button id="applyBtn" class="primary" disabled>2 · Apply</button>
+  </div>
+
+  <div id="status" class="msg hidden"></div>
+  <div id="report"></div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const post = (m) => parent.postMessage({ pluginMessage: m }, '*');
+  const cursors = {};
+
+  function scopeType() { return document.querySelector('input[name=scope]:checked').value; }
+  function pickedPages() { return [...document.querySelectorAll('#pages input:checked')].map(i => i.value); }
+
+  document.querySelectorAll('input[name=scope]').forEach(r => r.addEventListener('change', () => {
+    $('pages').classList.toggle('on', scopeType() === 'pages');
+    $('applyBtn').disabled = true;
+  }));
+
+  $('scanBtn').onclick = () => post({ type: 'scan', scope: scopeType(), pageIds: pickedPages() });
+  $('applyBtn').onclick = () => { $('applyBtn').disabled = true; post({ type: 'apply' }); };
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+  function list(title, groups, cls, note) {
+    if (!groups.length) return '';
+    const total = groups.reduce((a, g) => a + g.count, 0);
+    let h = `<div class="section-title"><span class="${cls}">${title}</span><span class="n">${total}</span></div>`;
+    if (note) h += `<div class="hint" style="margin-bottom:4px">${note}</div>`;
+    groups.forEach((g, i) => {
+      const id = title + i;
+      cursors[id] = { ids: g.ids, i: 0 };
+      h += `<div class="item"><span class="k" title="${esc(g.key)}">${esc(g.key)}</span><span class="n">×${g.count}</span><a data-c="${esc(id)}">Show →</a></div>`;
+    });
+    return h;
+  }
+
+  function stats(r) {
+    const issues = r.missing.reduce((a, g) => a + g.count, 0) + r.ambiguous.reduce((a, g) => a + g.count, 0) + r.selfNest.reduce((a, g) => a + g.count, 0);
+    return `<div class="stats">
+      <div class="stat ok"><b>${r.toSwapCount}</b>ready to swap</div>
+      <div class="stat ${issues ? 'warn' : ''}"><b>${issues}</b>need attention</div>
+      <div class="stat"><b>${r.localCount}</b>already local</div>
+      <div class="stat"><b>${r.totalInstances}</b>instances scanned</div>
+    </div>`;
+  }
+
+  function renderScan(scopeLabel, r) {
+    let h = `<div class="hint" style="margin-bottom:8px">Scope: ${esc(scopeLabel)}</div>` + stats(r);
+    h += list('Ready to swap', r.toSwap, 'ok');
+    h += list('No local match', r.missing, 'warn', 'No local component with this exact name + variant. These will be skipped.');
+    h += list('Multiple local matches', r.ambiguous, 'warn', 'More than one local component has this name. Rename duplicates, then rescan.');
+    h += list('Inside its own component', r.selfNest, 'warn', 'Skipped to avoid a component containing itself.');
+    if (r.toSwapCount) h += `<div class="hint" style="margin-top:8px">Nested instances revealed after the first swap are handled automatically on Apply.</div>`;
+    $('report').innerHTML = h;
+  }
+
+  $('report').addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-c]');
+    if (!a) return;
+    const c = cursors[a.dataset.c];
+    post({ type: 'focus', id: c.ids[c.i % c.ids.length] });
+    c.i++;
+    if (c.ids.length > 1) a.textContent = `Show → ${((c.i - 1) % c.ids.length) + 1}/${c.ids.length}`;
+  });
+
+  function status(text, isErr) {
+    $('status').textContent = text;
+    $('status').className = 'msg' + (isErr ? ' err' : '');
+  }
+
+  onmessage = (e) => {
+    const m = e.data.pluginMessage;
+    if (!m) return;
+    if (m.type === 'pages') {
+      $('pages').innerHTML = m.pages.map(p => `<label><input type="checkbox" value="${p.id}" ${p.id === m.currentPageId ? 'checked' : ''}> ${esc(p.name)}</label>`).join('');
+      $('selCount').textContent = `(${m.selectionCount})`;
+    } else if (m.type === 'selection') {
+      $('selCount').textContent = `(${m.count})`;
+      if (scopeType() === 'selection') $('applyBtn').disabled = true;
+    } else if (m.type === 'busy') {
+      status(m.message);
+    } else if (m.type === 'error') {
+      status(m.message, true);
+    } else if (m.type === 'scanResult') {
+      $('status').className = 'msg hidden';
+      renderScan(m.scopeLabel, m.result);
+      $('applyBtn').disabled = m.result.toSwapCount === 0;
+    } else if (m.type === 'applyResult') {
+      const r = m.result;
+      let msg = `✓ Swapped ${r.swapped} instance(s).`;
+      if (r.failed.length) msg += ` ${r.failed.length} failed.`;
+      msg += ' Below is a fresh scan of what is left.';
+      status(msg, false);
+      renderScan(m.scopeLabel, r.after);
+      if (r.failed.length) {
+        $('report').innerHTML += list('Failed to swap', r.failed.map(f => ({ key: f.key + ' — ' + f.error, count: 1, ids: [f.id] })), 'err');
+      }
+      $('applyBtn').disabled = true;
+    }
+  };
+
+  post({ type: 'ready' });
+</script>
